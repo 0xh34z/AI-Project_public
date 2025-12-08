@@ -1,6 +1,10 @@
 """
 Pure OpenAPI SQLite Database Tool Server
 =========================================
+
+This is a direct REST API version (NOT MCP, NOT mcpo).
+Works natively with OpenWebUI without any bridges.
+
 Run with:
   uvicorn sqlite_server_openapi:app --host 0.0.0.0 --port 8001 --reload
 
@@ -45,10 +49,19 @@ async def lifespan(app: FastAPI):
     logger.info("Shutting down...")
 
 app = FastAPI(
-    title="Enhanced SQLite Database Tools",
-    description="OpenAPI-compatible database query tool",
+    title="SQLite DB Tools",
+    description="Query SQLite databases via REST API. Supports table exploration, schema introspection, and flexible querying.",
     version="1.0.0",
-    lifespan=lifespan
+    lifespan=lifespan,
+    docs_url="/docs",
+    redoc_url=None,
+    openapi_tags=[
+        {"name": "Query", "description": "Execute SQL queries and retrieve data"},
+        {"name": "Schema", "description": "Explore database structure, tables, and schemas"}
+    ],
+    servers=[
+        {"url": "http://192.168.1.11:8001", "description": "Production server"}
+    ]
 )
 
 app.add_middleware(
@@ -60,35 +73,46 @@ app.add_middleware(
 )
 
 class QueryRequest(BaseModel):
-    sql: Union[str, List[str]] = Field(..., description="SQL query or list of queries")
-    params: Optional[List[Any]] = Field(None, description="Query parameters")
-    max_results: int = Field(200, description="Max results")
-    include_schema: bool = Field(False, description="Include column info")
+    sql: Union[str, List[str]] = Field(..., description="SQL query")
+    params: Optional[List[Any]] = Field(None, description="Parameters")
+    max_results: int = Field(200, description="Limit", le=1000)
+    include_schema: bool = Field(False, description="Add schema")
 
 class DatabaseOverviewRequest(BaseModel):
-    include_schema: bool = Field(True, description="Include schema details")
-    include_samples: bool = Field(True, description="Include sample rows")
-    sample_size: int = Field(5, description="Rows per table")
-    tables: Optional[List[str]] = Field(None, description="Specific tables")
+    include_schema: bool = Field(False, description="Schema?")
+    include_samples: bool = Field(False, description="Samples?")
+    sample_size: int = Field(3, description="Rows", le=20)
+    tables: Optional[List[str]] = Field(None, description="Tables")
+    names_only: bool = Field(False, description="Names only?")
 
 class SmartQueryRequest(BaseModel):
-    table_name: str = Field(..., description="Table to query")
-    columns: Optional[List[str]] = Field(None, description="Specific columns")
-    where: Optional[str] = Field(None, description="WHERE clause")
-    where_params: Optional[List[Any]] = Field(None, description="WHERE params")
-    order_by: Optional[str] = Field(None, description="ORDER BY clause")
-    limit: int = Field(200, description="Max results")
+    table_name: str = Field(..., description="Table")
+    columns: Optional[List[str]] = Field(None, description="Cols")
+    where: Optional[str] = Field(None, description="WHERE")
+    where_params: Optional[List[Any]] = Field(None, description="Params")
+    order_by: Optional[str] = Field(None, description="ORDER BY")
+    limit: int = Field(200, description="Limit", le=1000)
     offset: int = Field(0, description="Offset")
-    search_term: Optional[str] = Field(None, description="Full-text search")
-    date_column: Optional[str] = Field(None, description="Date column")
-    start_date: Optional[str] = Field(None, description="Start date (YYYY-MM-DD)")
-    end_date: Optional[str] = Field(None, description="End date (YYYY-MM-DD)")
-    include_total_count: bool = Field(True, description="Include total count")
+    search_term: Optional[str] = Field(None, description="Search")
+    date_column: Optional[str] = Field(None, description="Date col")
+    start_date: Optional[str] = Field(None, description="Start")
+    end_date: Optional[str] = Field(None, description="End")
+    include_total_count: bool = Field(True, description="Count?")
 
 class ExploreTableRequest(BaseModel):
-    table_name: str = Field(..., description="Table to explore")
-    sample_size: int = Field(20, description="Sample rows")
-    include_stats: bool = Field(True, description="Include statistics")
+    table_name: str = Field(..., description="Table")
+    sample_size: int = Field(20, description="Rows", le=50)
+    include_stats: bool = Field(True, description="Stats?")
+
+# Response Models
+class TableInfo(BaseModel):
+    name: str
+    row_count: int
+
+class ListTablesResponse(BaseModel):
+    success: bool
+    count: int
+    tables: List[TableInfo]
 
 class SQLiteError(Exception):
     pass
@@ -141,46 +165,30 @@ def row_to_dict(row: sqlite3.Row) -> Dict[str, Any]:
         result[key] = handle_binary(row[key])
     return result
 
-@app.get("/", tags=["Info"])
+@app.get("/", include_in_schema=False)
 async def root():
-    """API information endpoint"""
+    """API info"""
     return {
-        "title": "Enhanced SQLite Database Tools",
+        "name": "SQLite DB Tools",
         "version": "1.0.0",
-        "description": "OpenAPI-compatible database tool for OpenWebUI",
-        "documentation": "/docs",
-        "health": "/health",
-        "database": {
-            "path": DB_PATH,
-            "exists": os.path.exists(DB_PATH)
-        }
+        "docs": "/docs",
+        "db_exists": os.path.exists(DB_PATH)
     }
 
-@app.get("/health", tags=["Info"])
+@app.get("/health", include_in_schema=False)
 async def health_check():
-    """Health check endpoint"""
+    """Health check"""
     try:
         with sqlite3.connect(DB_PATH, check_same_thread=False, timeout=30) as conn:
             cursor = conn.cursor()
             cursor.execute("SELECT 1")
-            return {"status": "healthy", "database": "connected"}
+            return {"status": "ok"}
     except Exception as e:
-        raise HTTPException(status_code=503, detail=f"Database error: {str(e)}")
+        raise HTTPException(status_code=503, detail=str(e))
 
-@app.post("/query-database", tags=["Queries"], operation_id="query_database")
+@app.post("/query", tags=["Query"], operation_id="query")
 async def query_database(request: QueryRequest):
-    """
-    Execute SQL SELECT queries.
-
-    Args:
-        sql: Single query string or list of queries
-        params: Query parameters
-        max_results: Maximum results per query
-        include_schema: Include column information
-
-    Returns:
-        JSON with query results
-    """
+    """Execute SQL SELECT queries"""
     try:
         queries = [request.sql] if isinstance(request.sql, str) else request.sql
         params_list = [request.params or []] if isinstance(request.sql, str) else (request.params or [])
@@ -249,14 +257,9 @@ async def query_database(request: QueryRequest):
         logger.error(f"Database error: {e}")
         raise HTTPException(status_code=500, detail=f"Query failed: {str(e)}")
 
-@app.post("/database-overview", tags=["Database"], operation_id="get_database_overview")
+@app.post("/overview", tags=["Schema"], operation_id="overview")
 async def database_overview(request: DatabaseOverviewRequest):
-    """
-    Get complete database overview with tables, schemas, and sample data.
-
-    Returns:
-        Comprehensive database information
-    """
+    """Get database tables and schemas"""
     try:
         with sqlite3.connect(DB_PATH, check_same_thread=False, timeout=30) as conn:
             conn.row_factory = sqlite3.Row
@@ -285,6 +288,17 @@ async def database_overview(request: DatabaseOverviewRequest):
             for row in cursor.fetchall():
                 table_name = row['name']
                 safe_table = table_name.replace('"', '""')
+                
+                if request.names_only:
+                    try:
+                        cursor.execute(f'SELECT COUNT(*) as count FROM "{safe_table}"')
+                        count = cursor.fetchone()['count']
+                        table_info.append({"name": table_name, "row_count": count})
+                        total_rows += count
+                    except Exception as e:
+                        table_info.append({"name": table_name, "error": str(e)})
+                    continue
+                
                 table_obj = {
                     "name": table_name,
                     "sql": row['sql']
@@ -333,22 +347,76 @@ async def database_overview(request: DatabaseOverviewRequest):
         logger.error(f"Overview error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.post("/smart-query", tags=["Queries"], operation_id="smart_query")
-async def smart_query(request: SmartQueryRequest):
+# --- Convenience GET variants ---
+@app.get("/overview", tags=["Schema"], operation_id="overview_get")
+async def database_overview_get(
+    include_schema: bool = False,
+    include_samples: bool = False,
+    sample_size: int = 3,
+    names_only: bool = False,
+    tables: Optional[str] = None,
+):
+    """GET form of /overview for tools that only support GET.
+    Query parameters map to the POST body. Does not allow filtering by table list.
     """
-    Advanced query with filters, search, date ranges, and pagination.
+    table_list = [t for t in (tables.split(",") if tables else []) if t.strip()]
+    req = DatabaseOverviewRequest(
+        include_schema=include_schema,
+        include_samples=include_samples,
+        sample_size=sample_size,
+        tables=table_list or None,
+        names_only=names_only,
+    )
+    return await database_overview(req)
 
-    Args:
-        table_name: Table to query
-        columns: Specific columns (None = all)
-        where: Custom WHERE clause
-        search_term: Full-text search across text columns
-        date_column: Column for date range filtering
-        limit: Max results
-
+@app.get("/tables", tags=["Schema"], operation_id="list_tables", response_model=ListTablesResponse)
+async def list_tables() -> ListTablesResponse:
+    """List all database tables with row counts.
+    
     Returns:
-        Query results with pagination info
+        ListTablesResponse: Object containing success flag, count, and array of tables with names and row counts.
     """
+    req = DatabaseOverviewRequest(names_only=True)
+    resp = await database_overview(req)
+    table_list = resp.get("tables", [])
+    return ListTablesResponse(
+        success=True,
+        count=len(table_list),
+        tables=[TableInfo(**t) for t in table_list]
+    )
+
+@app.get("/table/{table_name}", tags=["Schema"], operation_id="table_get")
+async def explore_table_get(
+    table_name: str,
+    sample_size: int = 20,
+    include_stats: bool = True,
+):
+    """GET variant of /table for easier integration.
+    Example: /table/ACHANGE?sample_size=5&include_stats=false
+    """
+    req = ExploreTableRequest(
+        table_name=table_name,
+        sample_size=sample_size,
+        include_stats=include_stats,
+    )
+    return await explore_table(req)
+
+# --- Lightweight ping endpoint for connectivity checks ---
+@app.get("/ping", include_in_schema=False)
+async def ping():
+    return {"pong": True, "timestamp": datetime.now().isoformat()}
+
+# --- Basic request logging middleware (only method & path) ---
+@app.middleware("http")
+async def log_requests(request, call_next):
+    logger.info(f"➡ {request.method} {request.url.path} from UA={request.headers.get('user-agent','?')}")
+    response = await call_next(request)
+    logger.info(f"⬅ {request.method} {request.url.path} status={response.status_code}")
+    return response
+
+@app.post("/query-advanced", tags=["Query"], operation_id="query_advanced")
+async def smart_query(request: SmartQueryRequest):
+    """Query with filters, search, dates, pagination"""
     try:
         with sqlite3.connect(DB_PATH, check_same_thread=False, timeout=30) as conn:
             conn.row_factory = sqlite3.Row
@@ -434,19 +502,9 @@ async def smart_query(request: SmartQueryRequest):
         logger.error(f"Smart query error: {e}")
         raise HTTPException(status_code=500, detail=f"Query failed: {str(e)}")
 
-@app.post("/explore-table", tags=["Database"], operation_id="explore_table")
+@app.post("/table", tags=["Schema"], operation_id="table")
 async def explore_table(request: ExploreTableRequest):
-    """
-    Quick table exploration with schema and sample data.
-
-    Args:
-        table_name: Table to explore
-        sample_size: Number of sample rows
-        include_stats: Include statistics
-
-    Returns:
-        Complete table information
-    """
+    """Explore table schema and samples"""
     try:
         with sqlite3.connect(DB_PATH, check_same_thread=False, timeout=30) as conn:
             conn.row_factory = sqlite3.Row
