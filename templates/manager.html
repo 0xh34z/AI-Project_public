@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SQLite Database Manager</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/css/manager.css">
+</head>
+<body>
+  <main class="page">
+    <div class="panel">
+      <h1 class="page-title">Database Manager</h1>
+
+      <section class="section" aria-labelledby="upload-heading">
+        <h2 class="section-title" id="upload-heading">Upload New Database</h2>
+        <form
+          id="uploadForm"
+          class="dropzone"
+          action="/upload-db"
+          method="post"
+          enctype="multipart/form-data"
+          data-needs-api-key
+        >
+          <input type="file" name="file" id="fileInput" class="visually-hidden" accept=".sqlite,.db,*" multiple>
+          <input type="hidden" name="api_key" value="">
+
+          <label for="fileInput" class="dropzone-label">
+            <span class="dropzone-action">Click to select</span>
+            <span class="dropzone-hint">or drag and drop database files (SQLite, .db, or Android/iOS databases)</span>
+          </label>
+
+          <div id="fileName" class="file-list-name" aria-live="polite"></div>
+          <button type="submit" id="uploadBtn" class="btn is-hidden">Upload and Switch</button>
+        </form>
+      </section>
+
+      <section class="section" aria-labelledby="merge-heading">
+        <h2 class="section-title" id="merge-heading">Merge Android Databases</h2>
+        <form
+          id="mergeForm"
+          class="dropzone"
+          action="/merge-dbs"
+          method="post"
+          enctype="multipart/form-data"
+          data-needs-api-key
+        >
+          <input type="file" name="files" id="mergeInput" class="visually-hidden" accept=".db,*" multiple>
+          <input type="hidden" name="api_key" value="">
+
+          <label for="mergeInput" class="dropzone-label">
+            <span class="dropzone-action">Select multiple DBs to merge</span>
+            <span class="dropzone-hint">Select gphotos*.db files AND media_store_extras</span>
+          </label>
+
+          <div class="checkbox-row">
+            <input type="checkbox" id="preserveTables" name="preserve_tables" value="true">
+            <label for="preserveTables">Preserve original tables (raw merge with prefix)</label>
+          </div>
+
+          <div id="mergeFileName" class="file-list-name" aria-live="polite"></div>
+          <button type="submit" id="mergeBtn" class="btn is-hidden">Merge and Switch</button>
+        </form>
+      </section>
+
+      <section class="section" aria-labelledby="databases-heading">
+        <h2 class="section-title" id="databases-heading">Available Databases</h2>
+
+        {% if databases %}
+        <div class="db-list">
+          {% for db in databases %}
+          <div class="db-row{% if db.is_active %} is-active{% endif %}">
+            <div class="db-row-meta">
+              <span class="db-name">{{ db.name }}</span>
+              {% if db.platform == "android" %}
+              <span class="badge badge--android">Android</span>
+              {% elif db.platform == "ios" %}
+              <span class="badge badge--ios">iOS</span>
+              {% endif %}
+              {% if db.is_active %}
+              <span class="badge badge--active">Active</span>
+              {% endif %}
+            </div>
+            <form action="/switch-db" method="post" data-needs-api-key>
+              <input type="hidden" name="filename" value="{{ db.name }}">
+              <input type="hidden" name="api_key" value="">
+              {% if db.is_active %}
+              <button type="submit" class="btn btn--active" disabled>Active</button>
+              {% else %}
+              <button type="submit" class="btn btn--ghost">Switch</button>
+              {% endif %}
+            </form>
+          </div>
+          {% endfor %}
+        </div>
+        {% else %}
+        <p class="empty-state">No databases found. Upload one to get started.</p>
+        {% endif %}
+      </section>
+    </div>
+  </main>
+
+  <script src="/static/js/manager.js" defer></script>
+</body>
+</html>
